@@ -14,7 +14,7 @@ A personal strength tracker, built as a Progressive Web App. Inspired by Tonal a
 - **Workout generator** (the landing tab) that builds a balanced session in an upper / lower / upper / lower / upper / lower / upper sequence, with mutual-exclusion groups (e.g. won't pair Front Squat with Split Squat, or Hack Squat with Linear Hack Press, in the same session)
 - **Stick-figure exercise diagrams** for every movement in the library, with a brief "How To" cue
 - **Adjustable per-exercise weights** with an Update button that activates only when the value changes; saves persist via IndexedDB
-- **History tab** logging every weight change per exercise with its date, upper body first, then grouped by muscle and alphabetical within each muscle, with matching colored ribbons marking redundant lifts (similar movements for the same muscles), expandable to a full timeline showing the delta at each step
+- **History tab** logging every weight change per exercise with its date, upper body first, then grouped by muscle, with redundant lifts kept together and alphabetical otherwise, with matching colored ribbons marking redundant lifts (similar movements for the same muscles), expandable to a full timeline showing the delta at each step
 - **Insights tab** collecting the strength score, Best/Worst Lifts, symmetry radar, and per-body-part bar chart in one place
 - **Installable as a PWA** with offline support, custom icon, fullscreen launch, and Apple/Android home-screen integration
 
