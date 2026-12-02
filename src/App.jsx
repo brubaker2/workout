@@ -1405,7 +1405,7 @@ const buildTimeline = (ex, entries) => {
 // Redundancy ribbons: lifts in the same EXCLUSION_GROUP are similar
 // movements hitting the same muscles. Each group gets its own ribbon color
 // (numbered within its section) so redundant partners are easy to match up
-// even though the list is alphabetical.
+// even when they don't sit next to each other in the list.
 const RIBBON_COLORS = ['#5E5CE6', '#30B0C7', '#34C759', '#FFCC00', '#AF52DE', '#007AFF'];
 
 const buildRedundancy = (rows) => {
@@ -1422,11 +1422,19 @@ const buildRedundancy = (rows) => {
   return rows.map(r => ({ ...r, redundancy: byKey[r.key] || null }));
 };
 
+// History list order: grouped by primary muscle (in this order), then
+// alphabetical within each muscle. Anything unlisted sorts last.
+const MUSCLE_ORDER = ['chest', 'back', 'shoulders', 'triceps', 'biceps', 'quads', 'hamstrings', 'other'];
+
 function HistoryView({ weightHistory, weightOverrides, updateWeight }) {
   const groups = useMemo(() => {
     const build = (body) => buildRedundancy(EXERCISE_POOL
       .filter(ex => classifyExercise(ex.name).body === body)
-      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }))
+      .sort((a, b) => {
+        const ma = MUSCLE_ORDER.indexOf(classifyExercise(a.name).primary);
+        const mb = MUSCLE_ORDER.indexOf(classifyExercise(b.name).primary);
+        return (ma - mb) || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+      })
       .map(ex => {
         const key = nameKey(ex.name);
         const timeline = buildTimeline(ex, weightHistory[key]);
