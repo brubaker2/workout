@@ -1423,18 +1423,32 @@ const buildRedundancy = (rows) => {
 };
 
 // History list order: grouped by primary muscle (in this order), then
-// alphabetical within each muscle. Anything unlisted sorts last.
+// redundant lifts (same EXCLUSION_GROUP) kept together, then alphabetical.
+// A redundant cluster sits where its alphabetically-first member would.
 const MUSCLE_ORDER = ['chest', 'back', 'shoulders', 'triceps', 'biceps', 'quads', 'hamstrings', 'other'];
+
+const sortForHistory = (exercises) => {
+  const byName = (a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' });
+  const muscleOf = (ex) => classifyExercise(ex.name).primary;
+  const groupOf = (ex) => EXCLUSION_GROUPS.findIndex(g => g.includes(nameKey(ex.name)));
+  const anchor = (ex) => {
+    const g = groupOf(ex);
+    if (g < 0) return ex.name;
+    return exercises
+      .filter(o => groupOf(o) === g && muscleOf(o) === muscleOf(ex))
+      .map(o => o.name)
+      .sort(byName)[0];
+  };
+  return [...exercises].sort((a, b) =>
+    (MUSCLE_ORDER.indexOf(muscleOf(a)) - MUSCLE_ORDER.indexOf(muscleOf(b)))
+    || byName(anchor(a), anchor(b))
+    || byName(a.name, b.name));
+};
 
 function HistoryView({ weightHistory, weightOverrides, updateWeight }) {
   const groups = useMemo(() => {
-    const build = (body) => buildRedundancy(EXERCISE_POOL
-      .filter(ex => classifyExercise(ex.name).body === body)
-      .sort((a, b) => {
-        const ma = MUSCLE_ORDER.indexOf(classifyExercise(a.name).primary);
-        const mb = MUSCLE_ORDER.indexOf(classifyExercise(b.name).primary);
-        return (ma - mb) || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
-      })
+    const build = (body) => buildRedundancy(sortForHistory(EXERCISE_POOL
+      .filter(ex => classifyExercise(ex.name).body === body))
       .map(ex => {
         const key = nameKey(ex.name);
         const timeline = buildTimeline(ex, weightHistory[key]);
