@@ -15,6 +15,8 @@ A personal strength tracker, built as a Progressive Web App. Inspired by Tonal a
 - **Stick-figure exercise diagrams** for every movement in the library, with a brief "How To" cue
 - **Adjustable per-exercise weights** with an Update button that activates only when the value changes; saves persist via IndexedDB
 - **History tab** logging every weight change per exercise with its date, upper body first, then grouped by muscle, with redundant lifts kept together and alphabetical otherwise, with matching colored ribbons marking redundant lifts (similar movements for the same muscles), expandable to a full timeline showing the delta at each step
+- **"Ready to increase" flags** on every lift: tap the flag on a Generate card or an expanded History row to mark that you can go up in weight next workout. Flagged lifts show a green flag in both tabs, and the flag clears itself once you save a heavier weight
+- **Added-load bodyweight lifts**: Single hamstring roll outs track the dumbbell resting on your groin as an adjustable weight (shown as `BW + 10 lb`); these aren't scored against strength standards
 - **Insights tab** collecting the strength score, Best/Worst Lifts, symmetry radar, and per-body-part bar chart in one place
 - **Installable as a PWA** with offline support, custom icon, fullscreen launch, and Apple/Android home-screen integration
 
