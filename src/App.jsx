@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { XAxis, YAxis, Tooltip, ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, BarChart, Bar, Cell } from 'recharts';
-import { Zap, Flame, BarChart3, Settings, Sparkles, Minus, Plus, RotateCcw, Eye, X, Camera, Trash2, History as HistoryIcon, ChevronDown, AlertTriangle, TrendingUp, TrendingDown } from 'lucide-react';
+import { Zap, Flame, BarChart3, Settings, Sparkles, Minus, Plus, RotateCcw, Eye, X, Camera, Trash2, History as HistoryIcon, ChevronDown, AlertTriangle, TrendingUp, TrendingDown, Flag } from 'lucide-react';
 import localforage from 'localforage';
 
 // ============================================================
@@ -21,6 +21,7 @@ const STORAGE_KEYS = {
   sex: 'sex',
   birthdate: 'birthdate',
   avatar: 'avatar',
+  flags: 'progress-flags',
 };
 
 // Default birthdate: Feb 25, 2000 (yields age 26 in 2026)
@@ -69,8 +70,8 @@ const parseSet = (line) => {
     const repsLow = parseInt(repLow);
     const repsHigh = repHigh ? parseInt(repHigh) : repsLow;
     const reps = Math.round((repsLow + repsHigh) / 2);
-    const { weight, isBodyweight, perSide } = parseWeight(weightStr);
-    return { name: name.trim(), sets: parseInt(sets), repsLow, repsHigh, reps, weight, isBodyweight, perSide };
+    const { weight, isBodyweight, perSide, addedLoad } = parseWeight(weightStr);
+    return { name: name.trim(), sets: parseInt(sets), repsLow, repsHigh, reps, weight, isBodyweight, perSide, addedLoad };
   }
 
   // Format B: name <weight>      e.g. "Seated leg press 345" or "linear hack press 45s"
@@ -85,14 +86,18 @@ const parseSet = (line) => {
 
 const parseWeight = (weightStr) => {
   let weight = 0, isBodyweight = false, perSide = false;
-  if (!weightStr) return { weight, isBodyweight, perSide };
+  if (!weightStr) return { weight, isBodyweight, perSide, addedLoad: false };
   const w = weightStr.toLowerCase().trim();
-  if (w.includes('body')) return { weight: 0, isBodyweight: true, perSide: false };
+  // "body weight + 10" = bodyweight movement with an adjustable added load
+  // (e.g. a dumbbell resting on the hips). The number is the added weight.
+  const added = w.match(/body\s*weight\s*\+\s*(\d+(?:\.\d+)?)/);
+  if (added) return { weight: parseFloat(added[1]), isBodyweight: false, perSide: false, addedLoad: true };
+  if (w.includes('body')) return { weight: 0, isBodyweight: true, perSide: false, addedLoad: false };
   const num = parseFloat(w.replace(/[^\d.]/g, ''));
   weight = isNaN(num) ? 0 : num;
   // Trailing "s" (like "50s" for "50 lb dumbbells per hand") OR explicit "ea side"
   if (/\d+\s*s\b/.test(w) || w.includes('ea side') || w.includes('each side')) perSide = true;
-  return { weight, isBodyweight, perSide };
+  return { weight, isBodyweight, perSide, addedLoad: false };
 };
 
 // ============================================================
@@ -117,7 +122,7 @@ Hack Squat [hack slide] (3 x 8-10) - 140s
 Front Squat (3 x 8-10) - 125
 Split Squat (3 x 8) - 70s
 Leg curl (3 x 10-12) - 170
-Single hamstring roll outs (3 x 6-8) - body weight
+Single hamstring roll outs (3 x 6-8) - body weight + 0
 DB RDL (3 x 8-12) - 70s
 Goodmorning (3 x 8-10) - 80`;
 
@@ -271,6 +276,10 @@ export default function App() {
   // The library baseline is NOT stored here — it's prepended at render time
   // by the History tab, so resetting weights returns history to baseline too.
   const [weightHistory, setWeightHistory] = useState({});
+  // "Ready to go up" flags keyed by nameKey: { 't bar row': true }. Set by
+  // hand after a session that felt easy; cleared automatically when a
+  // heavier weight is saved for that lift.
+  const [progressFlags, setProgressFlags] = useState({});
   // The current generated workout, lifted to App level so it persists
   // across tab navigation. null = no workout generated yet (show empty state).
   const [workout, setWorkout] = useState(null);
@@ -289,10 +298,12 @@ export default function App() {
       localforage.getItem(STORAGE_KEYS.birthdate),
       localforage.getItem(STORAGE_KEYS.avatar),
       localforage.getItem(STORAGE_KEYS.history),
-    ]).then(([savedOverrides, savedBW, savedSex, savedBD, savedAvatar, savedHistory]) => {
+      localforage.getItem(STORAGE_KEYS.flags),
+    ]).then(([savedOverrides, savedBW, savedSex, savedBD, savedAvatar, savedHistory, savedFlags]) => {
       if (cancelled) return;
       if (savedOverrides && typeof savedOverrides === 'object') setWeightOverrides(savedOverrides);
       if (savedHistory && typeof savedHistory === 'object') setWeightHistory(savedHistory);
+      if (savedFlags && typeof savedFlags === 'object') setProgressFlags(savedFlags);
       if (typeof savedBW === 'number' && savedBW > 0) setBodyweight(savedBW);
       if (savedSex === 'male' || savedSex === 'female') setSex(savedSex);
       if (typeof savedBD === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(savedBD)) setBirthdate(savedBD);
@@ -332,12 +343,23 @@ export default function App() {
     localforage.setItem(STORAGE_KEYS.history, weightHistory).catch(() => {});
   }, [weightHistory, hydrated]);
 
+  useEffect(() => {
+    if (!hydrated) return;
+    localforage.setItem(STORAGE_KEYS.flags, progressFlags).catch(() => {});
+  }, [progressFlags, hydrated]);
+
   // Saving a weight does two things: sets the override used for scoring and
   // generation, and appends a dated entry to that lift's history. Two updates
   // on the same calendar day collapse into one — the later value wins, so the
   // log reads as "what I lifted that day" rather than every button press.
   const updateWeight = (name, newWeight) => {
     const key = nameKey(name);
+    // Going up in weight means the "ready to increase" flag has been acted on.
+    const poolEx = EXERCISE_POOL.find(ex => nameKey(ex.name) === key);
+    const prevWeight = weightOverrides[key] !== undefined ? weightOverrides[key] : poolEx?.weight;
+    if (prevWeight !== undefined && newWeight > prevWeight) {
+      setProgressFlags(prev => { const { [key]: _, ...rest } = prev; return rest; });
+    }
     const today = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local time
     setWeightOverrides(prev => ({ ...prev, [key]: newWeight }));
     setWeightHistory(prev => {
@@ -349,16 +371,25 @@ export default function App() {
     });
   };
 
-  // Clearing weights clears the log too, so the two never disagree.
+  const toggleFlag = (name) => {
+    const key = nameKey(name);
+    setProgressFlags(prev => {
+      if (prev[key]) { const { [key]: _, ...rest } = prev; return rest; }
+      return { ...prev, [key]: true };
+    });
+  };
+
+  // Clearing weights clears the log and flags too, so nothing disagrees.
   const resetAllWeights = () => {
     setWeightOverrides({});
     setWeightHistory({});
+    setProgressFlags({});
   };
 
   const bestLifts = useMemo(() => {
     const map = {};
     EXERCISE_POOL.forEach(ex => {
-      if (ex.isBodyweight) return;
+      if (ex.isBodyweight || ex.addedLoad) return;
       const key = nameKey(ex.name);
       // If user has overridden this exercise's weight, use the override.
       const effectiveWeight = weightOverrides[key] !== undefined ? weightOverrides[key] : ex.weight;
@@ -459,8 +490,8 @@ export default function App() {
         </header>
 
         <main className="px-5 pt-3 space-y-4">
-          {tab === 'generate' && <GenerateView updateWeight={updateWeight} weightOverrides={weightOverrides} workout={workout} setWorkout={setWorkout} />}
-          {tab === 'history' && <HistoryView weightHistory={weightHistory} weightOverrides={weightOverrides} updateWeight={updateWeight} />}
+          {tab === 'generate' && <GenerateView updateWeight={updateWeight} weightOverrides={weightOverrides} workout={workout} setWorkout={setWorkout} progressFlags={progressFlags} toggleFlag={toggleFlag} />}
+          {tab === 'history' && <HistoryView weightHistory={weightHistory} weightOverrides={weightOverrides} updateWeight={updateWeight} progressFlags={progressFlags} toggleFlag={toggleFlag} />}
           {tab === 'insights' && <InsightsView overall={overallScore} muscleScores={muscleScores} bestLifts={bestLifts} bodyweight={bodyweight} />}
           {tab === 'profile' && <ProfileView
             bodyweight={bodyweight} setBodyweight={setBodyweight}
@@ -684,7 +715,7 @@ const blockedByExclusions = (usedKeys) => {
   return blocked;
 };
 
-function GenerateView({ updateWeight, weightOverrides, workout, setWorkout }) {
+function GenerateView({ updateWeight, weightOverrides, workout, setWorkout, progressFlags, toggleFlag }) {
   const [generating, setGenerating] = useState(false);
 
   // Filter banned exercises out of the pool once at generation time
@@ -820,6 +851,8 @@ function GenerateView({ updateWeight, weightOverrides, workout, setWorkout }) {
           idx={idx}
           onUpdate={(val) => updateWorkingWeight(idx, val)}
           onSave={() => saveWeight(idx)}
+          flagged={!!progressFlags[nameKey(ex.name)]}
+          onToggleFlag={() => toggleFlag(ex.name)}
         />
       ))}
     </>
@@ -828,12 +861,33 @@ function GenerateView({ updateWeight, weightOverrides, workout, setWorkout }) {
 
 // Weight increment matched to the load: plates get bigger as the bar does.
 // Shared by the Generate tab and the History tab so both steppers agree.
-const stepFor = (w) => (w >= 100 ? 5 : w >= 25 ? 2.5 : 1);
+// Added-load lifts step by 5 lb, the usual gap between dumbbells.
+const stepFor = (w, ex) => (ex?.addedLoad ? 5 : w >= 100 ? 5 : w >= 25 ? 2.5 : 1);
 
-function ExerciseCard({ ex, idx, onUpdate, onSave }) {
+// Unit label under a weight stepper
+const unitFor = (ex) => (ex.addedLoad ? 'lb added (dumbbell)' : ex.perSide ? 'lb/side' : 'lb');
+
+// "Ready to increase" toggle. Green and filled when set.
+const FLAG_COLOR = '#34C759';
+function FlagToggle({ flagged, onToggle, compact }) {
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}
+      className={`haptic rounded-full text-xs font-semibold flex items-center gap-1.5 flex-shrink-0 ${compact ? 'px-2.5 py-1' : 'px-3 py-1.5'}`}
+      style={{background: flagged ? `${FLAG_COLOR}1F` : '#F5F5F7', color: flagged ? FLAG_COLOR : '#86868b'}}
+      aria-pressed={flagged}
+      title={flagged ? 'Ready to increase weight next workout' : 'Flag: ready to increase weight next workout'}
+    >
+      <Flag size={12} strokeWidth={2.5} fill={flagged ? FLAG_COLOR : 'none'} />
+      {flagged ? 'Go up next time' : 'Flag'}
+    </button>
+  );
+}
+
+function ExerciseCard({ ex, idx, onUpdate, onSave, flagged, onToggleFlag }) {
   const [showDiagram, setShowDiagram] = useState(false);
   const bodyColor = ex.body === 'upper' ? '#FF375F' : '#FF9500';
-  const stepWeight = stepFor(ex.workingWeight);
+  const stepWeight = stepFor(ex.workingWeight, ex);
   const adjust = (delta) => {
     const next = Math.max(0, +(ex.workingWeight + delta).toFixed(2));
     onUpdate(next);
@@ -851,7 +905,9 @@ function ExerciseCard({ ex, idx, onUpdate, onSave }) {
             <p className="text-[10px] font-bold uppercase tracking-widest" style={{color: bodyColor}}>{ex.body} body</p>
             <p className="text-base font-semibold leading-tight mt-0.5" style={{color:'#1d1d1f'}}>{ex.name}</p>
             {ex.isBodyweight && <p className="text-xs mt-0.5" style={{color:'#86868b'}}>Bodyweight</p>}
+            {ex.addedLoad && <p className="text-xs mt-0.5" style={{color:'#86868b'}}>Bodyweight + dumbbell on groin</p>}
           </div>
+          <FlagToggle flagged={flagged} onToggle={onToggleFlag} />
         </div>
 
         <div className="px-5 pb-3">
@@ -859,7 +915,7 @@ function ExerciseCard({ ex, idx, onUpdate, onSave }) {
             <Stepper
               label="Weight"
               value={ex.workingWeight}
-              unit={ex.perSide ? 'lb/side' : 'lb'}
+              unit={unitFor(ex)}
               onMinus={() => adjust(-stepWeight)}
               onPlus={() => adjust(stepWeight)}
               color={bodyColor}
@@ -1136,7 +1192,7 @@ const DIAGRAMS = {
         <Arrow x={175} y={140} dy={-15} color={c} />
       </StickPerson>
     ),
-    howTo: 'Lie on your back with heels on a stability ball, hips lifted in a bridge. Pull the ball toward your hips by curling your heels in. Extend back out under control.'
+    howTo: 'Lie on your back with heels on a stability ball, hips lifted in a bridge. Pull the ball toward your hips by curling your heels in. Extend back out under control. For more resistance, rest a dumbbell on your groin.'
   },
   incline: {
     svg: (c) => (
@@ -1383,6 +1439,7 @@ function Stepper({ label, value, unit, onMinus, onPlus, color }) {
 
 const fmtWeight = (w, ex) => {
   if (ex.isBodyweight) return 'BW';
+  if (ex.addedLoad) return w ? `BW + ${w} lb` : 'BW';
   return ex.perSide ? `${w} lb/side` : `${w} lb`;
 };
 
@@ -1445,7 +1502,7 @@ const sortForHistory = (exercises) => {
     || byName(a.name, b.name));
 };
 
-function HistoryView({ weightHistory, weightOverrides, updateWeight }) {
+function HistoryView({ weightHistory, weightOverrides, updateWeight, progressFlags, toggleFlag }) {
   const groups = useMemo(() => {
     const build = (body) => buildRedundancy(sortForHistory(EXERCISE_POOL
       .filter(ex => classifyExercise(ex.name).body === body))
@@ -1453,10 +1510,10 @@ function HistoryView({ weightHistory, weightOverrides, updateWeight }) {
         const key = nameKey(ex.name);
         const timeline = buildTimeline(ex, weightHistory[key]);
         const current = weightOverrides[key] !== undefined ? weightOverrides[key] : ex.weight;
-        return { ex, key, timeline, current, updates: timeline.length - 1 };
+        return { ex, key, timeline, current, updates: timeline.length - 1, flagged: !!progressFlags[key] };
       }));
     return { upper: build('upper'), lower: build('lower') };
-  }, [weightHistory, weightOverrides]);
+  }, [weightHistory, weightOverrides, progressFlags]);
 
   const totalUpdates = [...groups.upper, ...groups.lower].reduce((n, g) => n + g.updates, 0);
 
@@ -1476,15 +1533,19 @@ function HistoryView({ weightHistory, weightOverrides, updateWeight }) {
           <span className="inline-block w-1 h-3.5 rounded-full flex-shrink-0" style={{background:'linear-gradient(#5E5CE6,#30B0C7)'}} />
           Matching ribbons mark redundant lifts — similar movements for the same muscles.
         </p>
+        <p className="text-xs mt-1.5 leading-relaxed flex items-center gap-2" style={{color:'#86868b'}}>
+          <Flag size={12} strokeWidth={2.5} color={FLAG_COLOR} fill={FLAG_COLOR} className="flex-shrink-0" />
+          A green flag means you're ready to go up in weight next workout.
+        </p>
       </div>
 
-      <HistorySection title="Upper Body" accent="#FF375F" rows={groups.upper} startDelay={60} updateWeight={updateWeight} />
-      <HistorySection title="Lower Body" accent="#FF9500" rows={groups.lower} startDelay={120} updateWeight={updateWeight} />
+      <HistorySection title="Upper Body" accent="#FF375F" rows={groups.upper} startDelay={60} updateWeight={updateWeight} toggleFlag={toggleFlag} />
+      <HistorySection title="Lower Body" accent="#FF9500" rows={groups.lower} startDelay={120} updateWeight={updateWeight} toggleFlag={toggleFlag} />
     </>
   );
 }
 
-function HistorySection({ title, accent, rows, startDelay, updateWeight }) {
+function HistorySection({ title, accent, rows, startDelay, updateWeight, toggleFlag }) {
   if (!rows.length) return null;
   return (
     <div className="card overflow-hidden" style={{animationDelay:`${startDelay}ms`}}>
@@ -1494,7 +1555,7 @@ function HistorySection({ title, accent, rows, startDelay, updateWeight }) {
         <span className="text-xs tabular-nums ml-auto" style={{color:'#86868b'}}>{rows.length}</span>
       </div>
       <div>
-        {rows.map(row => <HistoryRow key={row.key} row={row} accent={accent} updateWeight={updateWeight} />)}
+        {rows.map(row => <HistoryRow key={row.key} row={row} accent={accent} updateWeight={updateWeight} toggleFlag={toggleFlag} />)}
       </div>
     </div>
   );
@@ -1520,7 +1581,7 @@ function HistoryWeightEditor({ ex, current, accent, updateWeight }) {
     );
   }
 
-  const step = stepFor(draft);
+  const step = stepFor(draft, ex);
   const adjust = (delta) => setDraft(Math.max(0, +(draft + delta).toFixed(2)));
   const isDirty = draft !== current;
 
@@ -1530,7 +1591,7 @@ function HistoryWeightEditor({ ex, current, accent, updateWeight }) {
         <Stepper
           label="Weight"
           value={draft}
-          unit={ex.perSide ? 'lb/side' : 'lb'}
+          unit={unitFor(ex)}
           onMinus={() => adjust(-step)}
           onPlus={() => adjust(step)}
           color={accent}
@@ -1553,9 +1614,9 @@ function HistoryWeightEditor({ ex, current, accent, updateWeight }) {
   );
 }
 
-function HistoryRow({ row, accent, updateWeight }) {
+function HistoryRow({ row, accent, updateWeight, toggleFlag }) {
   const [open, setOpen] = useState(false);
-  const { ex, timeline, current, updates, redundancy } = row;
+  const { ex, timeline, current, updates, redundancy, flagged } = row;
   const netDelta = +(current - ex.weight).toFixed(2);
 
   return (
@@ -1573,7 +1634,10 @@ function HistoryRow({ row, accent, updateWeight }) {
         className="w-full px-5 py-3 flex items-center gap-3 text-left haptic"
       >
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold truncate" style={{color:'#1d1d1f'}}>{ex.name}</p>
+          <p className="text-sm font-semibold flex items-center gap-1.5 min-w-0" style={{color:'#1d1d1f'}}>
+            <span className="truncate">{ex.name}</span>
+            {flagged && <Flag size={12} strokeWidth={2.5} color={FLAG_COLOR} fill={FLAG_COLOR} className="flex-shrink-0" aria-label="Ready to increase weight" />}
+          </p>
           <p className="text-xs mt-0.5" style={{color:'#86868b'}}>
             {updates === 0 ? 'Baseline only' : `${updates} ${updates === 1 ? 'update' : 'updates'} · since ${fmtDate(BASELINE_DATE)}`}
           </p>
@@ -1604,6 +1668,10 @@ function HistoryRow({ row, accent, updateWeight }) {
               <span>Similar to {redundancy.similar.join(', ')}</span>
             </p>
           )}
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <p className="text-xs" style={{color:'#424245'}}>{flagged ? 'Ready to increase weight next workout' : 'Ready to increase weight?'}</p>
+            <FlagToggle flagged={flagged} onToggle={() => toggleFlag(ex.name)} compact />
+          </div>
           <HistoryWeightEditor ex={ex} current={current} accent={accent} updateWeight={updateWeight} />
           <p className="text-[10px] font-bold uppercase tracking-widest mt-4 mb-2" style={{color:'#86868b'}}>Timeline</p>
           <div className="pl-1">
